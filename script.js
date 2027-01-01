@@ -518,11 +518,204 @@
     return valid;
   }
 
+  const accountBar = document.getElementById("account-bar");
+  const accountText = document.getElementById("account-text");
+  const googleSignInBtn = document.getElementById("google-signin-btn");
+  const googleSignOutBtn = document.getElementById("google-signout-btn");
+  const popupFallback = document.getElementById("popup-fallback");
+  const openBrowserSignin = document.getElementById("open-browser-signin");
+  const inquiriesPanel = document.getElementById("inquiries-panel");
+  const inquiriesHeading = document.getElementById("inquiries-heading");
+  const inquiriesCount = document.getElementById("inquiries-count");
+  const inquiriesList = document.getElementById("inquiries-list");
+
   function setLoading(isLoading) {
     if (!sendBtn) return;
     sendBtn.disabled = isLoading;
-    if (sendLabel) sendLabel.textContent = isLoading ? "Sending to Gmail..." : "Send Message to Gmail";
+    if (sendLabel) sendLabel.textContent = isLoading ? "Sending..." : "Send Message";
     if (sendSpinner) sendSpinner.hidden = !isLoading;
+  }
+
+  function showPopupFallback(cloud) {
+    if (!popupFallback || !openBrowserSignin) return;
+    openBrowserSignin.href = cloud?.getStandaloneUrl?.() || window.location.href;
+    popupFallback.hidden = false;
+  }
+
+  function formatInquiryTime(ts) {
+    try {
+      const date = ts?.toDate?.();
+      if (!date) return "Just now";
+      return date.toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit"
+      });
+    } catch (e) {
+      return "Just now";
+    }
+  }
+
+  function renderInquiries(items, isOwner, errorMsg) {
+    if (!inquiriesPanel || !inquiriesList || !inquiriesCount || !inquiriesHeading) return;
+    const cloud = window.PortfolioCloud;
+    if (!cloud?.getCurrentUser?.()) {
+      inquiriesPanel.hidden = true;
+      return;
+    }
+
+    inquiriesPanel.hidden = false;
+    inquiriesHeading.textContent = isOwner ? "Inbox" : "Your Sent Messages";
+    inquiriesCount.textContent = String(items.length);
+
+    if (errorMsg) {
+      inquiriesList.innerHTML = `<p class="inquiry-empty">${escapeHtml(errorMsg)}</p>`;
+      return;
+    }
+
+    if (!items.length) {
+      inquiriesList.innerHTML = `<p class="inquiry-empty">${
+        isOwner
+          ? "No inquiries yet. Messages sent from the form will appear here."
+          : "You haven't sent any messages from this account yet."
+      }</p>`;
+      return;
+    }
+
+    inquiriesList.innerHTML = items
+      .map((item) => {
+        const replyUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
+          item.senderEmail || ""
+        )}&su=${encodeURIComponent(`Re: ${item.subject || "Portfolio Inquiry"}`)}`;
+        const statusLabel = item.status === "read" ? "read" : "new";
+        const toggleBtn = isOwner
+          ? `<button type="button" class="inquiry-action" data-toggle-id="${escapeHtml(item.id)}" data-next-status="${statusLabel === "read" ? "new" : "read"}">${statusLabel === "read" ? "Mark unread" : "Mark read"}</button>`
+          : "";
+        const replyBtn = isOwner && item.senderEmail
+          ? `<a href="${escapeHtml(replyUrl)}" target="_blank" rel="noopener noreferrer" class="inquiry-action">Reply in Gmail ↗</a>`
+          : "";
+        return `
+          <article class="inquiry-card">
+            <div class="inquiry-top">
+              <h4 class="inquiry-subject">${escapeHtml(item.subject || "Portfolio Inquiry")}</h4>
+              <span class="inquiry-status ${statusLabel}">${escapeHtml(statusLabel)}</span>
+            </div>
+            <p class="inquiry-meta">${escapeHtml(item.senderName || "Visitor")} &middot; ${escapeHtml(item.senderEmail || "")} &middot; ${escapeHtml(formatInquiryTime(item.createdAt))}</p>
+            <p class="inquiry-body">${escapeHtml(item.message || "")}</p>
+            <div class="inquiry-actions">
+              ${replyBtn}
+              ${toggleBtn}
+              <button type="button" class="inquiry-action danger" data-delete-id="${escapeHtml(item.id)}">Delete</button>
+            </div>
+          </article>
+        `;
+      })
+      .join("");
+
+    inquiriesList.querySelectorAll("[data-toggle-id]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.getAttribute("data-toggle-id");
+        const nextStatus = btn.getAttribute("data-next-status");
+        try {
+          await cloud.setInquiryStatus(id, nextStatus);
+          showToast(nextStatus === "read" ? "Marked as read" : "Marked as unread");
+        } catch (err) {
+          showToast("Could not update status.");
+        }
+      });
+    });
+
+    inquiriesList.querySelectorAll("[data-delete-id]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.getAttribute("data-delete-id");
+        try {
+          await cloud.deleteInquiry(id);
+          showToast("Message deleted");
+        } catch (err) {
+          showToast("Could not delete message.");
+        }
+      });
+    });
+  }
+
+  function bindCloudAccount() {
+    const cloud = window.PortfolioCloud;
+    if (!cloud) return false;
+
+    const attach = () => {
+      if (!cloud.isAvailable()) return false;
+      if (accountBar) accountBar.hidden = false;
+
+      if (cloud.isEmbeddedFrame()) {
+        showPopupFallback(cloud);
+      }
+
+      cloud.onAuthChange((user, isOwner) => {
+        if (!user) {
+          if (accountText) {
+            accountText.textContent = "Sign in with Google to view your inbox or sent messages.";
+          }
+          if (googleSignInBtn) googleSignInBtn.hidden = false;
+          if (googleSignOutBtn) googleSignOutBtn.hidden = true;
+          if (inquiriesPanel) inquiriesPanel.hidden = true;
+          return;
+        }
+
+        if (popupFallback) popupFallback.hidden = true;
+        if (accountText) {
+          const label = isOwner ? "Owner inbox unlocked" : "Signed in";
+          accountText.innerHTML = `${label} as <strong>${escapeHtml(user.email || user.displayName || "Account")}</strong>`;
+        }
+        if (googleSignInBtn) googleSignInBtn.hidden = true;
+        if (googleSignOutBtn) googleSignOutBtn.hidden = false;
+
+        if (nameInput && !nameInput.value.trim() && user.displayName) {
+          nameInput.value = user.displayName;
+        }
+        if (emailInput && !emailInput.value.trim() && user.email) {
+          emailInput.value = user.email;
+        }
+        syncDraftLinks();
+      });
+
+      cloud.onInquiriesChange(renderInquiries);
+
+      googleSignInBtn?.addEventListener("click", async () => {
+        try {
+          await cloud.signIn();
+        } catch (err) {
+          const code = err?.code || "";
+          if (
+            [
+              "auth/popup-blocked",
+              "auth/popup-closed-by-user",
+              "auth/cancelled-popup-request",
+              "auth/unauthorized-domain"
+            ].includes(code)
+          ) {
+            showPopupFallback(cloud);
+          }
+          showToast("Sign-in cancelled or blocked — use the link above to open in your browser.");
+        }
+      });
+
+      googleSignOutBtn?.addEventListener("click", async () => {
+        await cloud.signOut();
+        showToast("Signed out");
+      });
+
+      return true;
+    };
+
+    if (!attach()) {
+      let attempts = 0;
+      const timer = setInterval(() => {
+        attempts += 1;
+        if (attach() || attempts >= 20) clearInterval(timer);
+      }, 250);
+    }
+    return true;
   }
 
   form?.addEventListener("submit", async (e) => {
@@ -540,12 +733,71 @@
     setLoading(true);
     formStatus.hidden = true;
 
+    const entry = {
+      senderName: nameInput.value.trim(),
+      senderEmail: emailInput.value.trim(),
+      subject: subjectInput.value.trim(),
+      message: bodyInput.value.trim()
+    };
+
+    const gmailHref = openGmailLink?.href || `mailto:${GMAIL_ADDRESS}`;
+    const cloud = window.PortfolioCloud;
+
+    // Cloud path: Google Sign-In on demand + persistent inbox save
+    if (cloud && cloud.isAvailable()) {
+      try {
+        await cloud.submitInquiry(entry);
+        setStatus(
+          "success",
+          `Message saved to Satwik's inbox. Thank you, <strong>${escapeHtml(
+            entry.senderName
+          )}</strong>! Want an instant email copy too? <a class="status-inline-link" href="${escapeHtml(
+            gmailHref
+          )}" target="_blank" rel="noopener noreferrer">Open in Gmail ↗</a>`
+        );
+        showToast("Message sent!");
+        form.reset();
+        topicChips.forEach((c) => c.classList.remove("active"));
+        const user = cloud.getCurrentUser();
+        if (user) {
+          if (nameInput && user.displayName) nameInput.value = user.displayName;
+          if (emailInput && user.email) emailInput.value = user.email;
+        }
+        syncDraftLinks();
+      } catch (err) {
+        const code = err?.code || "";
+        if (
+          [
+            "auth/popup-blocked",
+            "auth/popup-closed-by-user",
+            "auth/cancelled-popup-request",
+            "auth/unauthorized-domain"
+          ].includes(code)
+        ) {
+          showPopupFallback(cloud);
+          setStatus(
+            "notice",
+            `Sign-in was blocked or closed before saving. You can use <strong>Open in Browser to Sign In</strong> above, or click <strong>Open in Gmail ↗</strong> below — your draft is preserved.`
+          );
+        } else {
+          setStatus(
+            "notice",
+            `Could not save the message right now. Your exact draft is ready — click <strong>Open in Gmail ↗</strong> or <strong>Default Mail App</strong> below.`
+          );
+        }
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    // Fallback for static GitHub Pages / file:// preview
     const payload = {
-      name: nameInput.value.trim(),
-      email: emailInput.value.trim(),
-      _subject: `[Portfolio] ${subjectInput.value.trim()}`,
-      message: bodyInput.value.trim(),
-      _replyto: emailInput.value.trim(),
+      name: entry.senderName,
+      email: entry.senderEmail,
+      _subject: `[Portfolio] ${entry.subject}`,
+      message: entry.message,
+      _replyto: entry.senderEmail,
       _template: "table",
       _captcha: "false"
     };
@@ -604,4 +856,6 @@
   updateFilterCounts();
   renderProjects("all");
   syncDraftLinks();
+  bindCloudAccount();
+  setTimeout(bindCloudAccount, 600);
 })();

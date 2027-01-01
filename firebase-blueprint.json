@@ -1,0 +1,69 @@
+{
+  "entities": {
+    "Inquiry": {
+      "title": "Portfolio Inquiry",
+      "description": "A message submitted through the portfolio contact form, saved under the authenticated sender's UID and viewable by the sender and verified portfolio owner.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the signed-in visitor who submitted the inquiry.",
+          "maxLength": 128
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Display name supplied by the sender.",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "senderEmail": {
+          "type": "string",
+          "description": "Reply email address supplied by the sender.",
+          "maxLength": 160,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "subject": {
+          "type": "string",
+          "description": "Short subject line for the inquiry.",
+          "minLength": 3,
+          "maxLength": 180
+        },
+        "message": {
+          "type": "string",
+          "description": "Body content of the inquiry.",
+          "minLength": 10,
+          "maxLength": 1500
+        },
+        "status": {
+          "type": "string",
+          "description": "Inbox review state updated only by the verified portfolio owner.",
+          "enum": ["new", "read"]
+        },
+        "createdAt": {
+          "type": "timestamp",
+          "description": "Server timestamp when the inquiry was created."
+        },
+        "updatedAt": {
+          "type": "timestamp",
+          "description": "Server timestamp when the inquiry was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "senderName",
+        "senderEmail",
+        "subject",
+        "message",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/inquiries/{inquiryId}": {
+      "schema": "Inquiry",
+      "description": "Flat top-level collection of contact inquiries submitted by signed-in visitors."
+    }
+  }
+}
