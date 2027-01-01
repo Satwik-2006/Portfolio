@@ -1727,6 +1727,13 @@ button {
 }
 
 /* Account Bar, Sign-In Fallback & Persistent Inquiries Panel */
+.account-bar[hidden],
+.popup-fallback[hidden],
+.inquiries-panel[hidden],
+.form-status[hidden] {
+  display: none;
+}
+
 .account-bar {
   display: flex;
   flex-wrap: wrap;

@@ -639,83 +639,114 @@
     });
   }
 
+  let cloudBound = false;
+  let cloudPollTimer = null;
+  let signInInFlight = false;
+
+  function formatAuthError(code, fallbackMsg) {
+    if (code === "auth/popup-blocked") return "Popup blocked by your browser — allow popups for this site or use 'Open in Browser to Sign In'.";
+    if (code === "auth/popup-closed-by-user") return "Sign-in window was closed before completing.";
+    if (code === "auth/cancelled-popup-request") return "Another sign-in window is already open — please try again.";
+    if (code === "auth/unauthorized-domain") return "This domain is not yet authorized for sign-in (wait ~60s and reload).";
+    if (code === "auth/network-request-failed") return "Network error reaching Google Sign-In — check your connection or ad/tracker blocker.";
+    return fallbackMsg || `Sign-in failed (${code || "unknown error"}).`;
+  }
+
   function bindCloudAccount() {
+    if (cloudBound) return true;
     const cloud = window.PortfolioCloud;
-    if (!cloud) return false;
+    if (!cloud || !cloud.isAvailable()) return false;
 
-    const attach = () => {
-      if (!cloud.isAvailable()) return false;
-      if (accountBar) accountBar.hidden = false;
+    cloudBound = true;
+    if (cloudPollTimer) {
+      clearInterval(cloudPollTimer);
+      cloudPollTimer = null;
+    }
 
-      if (cloud.isEmbeddedFrame()) {
-        showPopupFallback(cloud);
+    if (accountBar) accountBar.hidden = false;
+
+    if (cloud.isEmbeddedFrame()) {
+      showPopupFallback(cloud);
+    }
+
+    cloud.onAuthChange((user, isOwner) => {
+      if (!user) {
+        if (accountText) {
+          accountText.textContent = "Sign in with Google to view your inbox or sent messages.";
+        }
+        if (googleSignInBtn) googleSignInBtn.hidden = false;
+        if (googleSignOutBtn) googleSignOutBtn.hidden = true;
+        if (inquiriesPanel) inquiriesPanel.hidden = true;
+        return;
       }
 
-      cloud.onAuthChange((user, isOwner) => {
-        if (!user) {
-          if (accountText) {
-            accountText.textContent = "Sign in with Google to view your inbox or sent messages.";
-          }
-          if (googleSignInBtn) googleSignInBtn.hidden = false;
-          if (googleSignOutBtn) googleSignOutBtn.hidden = true;
-          if (inquiriesPanel) inquiriesPanel.hidden = true;
-          return;
+      if (popupFallback) popupFallback.hidden = true;
+      if (formStatus && formStatus.classList.contains("error")) {
+        formStatus.hidden = true;
+      }
+      if (accountText) {
+        const label = isOwner ? "Owner inbox unlocked" : "Signed in";
+        accountText.innerHTML = `${label} as <strong>${escapeHtml(user.email || user.displayName || "Account")}</strong>`;
+      }
+      if (googleSignInBtn) googleSignInBtn.hidden = true;
+      if (googleSignOutBtn) googleSignOutBtn.hidden = false;
+
+      if (nameInput && !nameInput.value.trim() && user.displayName) {
+        nameInput.value = user.displayName;
+      }
+      if (emailInput && !emailInput.value.trim() && user.email) {
+        emailInput.value = user.email;
+      }
+      syncDraftLinks();
+    });
+
+    cloud.onInquiriesChange(renderInquiries);
+
+    googleSignInBtn?.addEventListener("click", async () => {
+      if (signInInFlight) return;
+      signInInFlight = true;
+      googleSignInBtn.disabled = true;
+      try {
+        await cloud.signIn();
+      } catch (err) {
+        const code = err?.code || "";
+        const friendly = formatAuthError(code, err?.message);
+        if (
+          [
+            "auth/popup-blocked",
+            "auth/popup-closed-by-user",
+            "auth/cancelled-popup-request",
+            "auth/unauthorized-domain"
+          ].includes(code)
+        ) {
+          showPopupFallback(cloud);
         }
+        setStatus("notice", escapeHtml(friendly));
+        showToast(friendly);
+      } finally {
+        signInInFlight = false;
+        googleSignInBtn.disabled = false;
+      }
+    });
 
-        if (popupFallback) popupFallback.hidden = true;
-        if (accountText) {
-          const label = isOwner ? "Owner inbox unlocked" : "Signed in";
-          accountText.innerHTML = `${label} as <strong>${escapeHtml(user.email || user.displayName || "Account")}</strong>`;
-        }
-        if (googleSignInBtn) googleSignInBtn.hidden = true;
-        if (googleSignOutBtn) googleSignOutBtn.hidden = false;
+    googleSignOutBtn?.addEventListener("click", async () => {
+      await cloud.signOut();
+      showToast("Signed out");
+    });
 
-        if (nameInput && !nameInput.value.trim() && user.displayName) {
-          nameInput.value = user.displayName;
-        }
-        if (emailInput && !emailInput.value.trim() && user.email) {
-          emailInput.value = user.email;
-        }
-        syncDraftLinks();
-      });
-
-      cloud.onInquiriesChange(renderInquiries);
-
-      googleSignInBtn?.addEventListener("click", async () => {
-        try {
-          await cloud.signIn();
-        } catch (err) {
-          const code = err?.code || "";
-          if (
-            [
-              "auth/popup-blocked",
-              "auth/popup-closed-by-user",
-              "auth/cancelled-popup-request",
-              "auth/unauthorized-domain"
-            ].includes(code)
-          ) {
-            showPopupFallback(cloud);
-          }
-          showToast("Sign-in cancelled or blocked — use the link above to open in your browser.");
-        }
-      });
-
-      googleSignOutBtn?.addEventListener("click", async () => {
-        await cloud.signOut();
-        showToast("Signed out");
-      });
-
-      return true;
-    };
-
-    if (!attach()) {
-      let attempts = 0;
-      const timer = setInterval(() => {
-        attempts += 1;
-        if (attach() || attempts >= 20) clearInterval(timer);
-      }, 250);
-    }
     return true;
+  }
+
+  function startCloudBinding() {
+    if (bindCloudAccount()) return;
+    let attempts = 0;
+    cloudPollTimer = setInterval(() => {
+      attempts += 1;
+      if (bindCloudAccount() || attempts >= 40) {
+        clearInterval(cloudPollTimer);
+        cloudPollTimer = null;
+      }
+    }, 250);
   }
 
   form?.addEventListener("submit", async (e) => {
@@ -766,6 +797,7 @@
         syncDraftLinks();
       } catch (err) {
         const code = err?.code || "";
+        const friendly = formatAuthError(code, err?.message);
         if (
           [
             "auth/popup-blocked",
@@ -775,16 +807,13 @@
           ].includes(code)
         ) {
           showPopupFallback(cloud);
-          setStatus(
-            "notice",
-            `Sign-in was blocked or closed before saving. You can use <strong>Open in Browser to Sign In</strong> above, or click <strong>Open in Gmail ↗</strong> below — your draft is preserved.`
-          );
-        } else {
-          setStatus(
-            "notice",
-            `Could not save the message right now. Your exact draft is ready — click <strong>Open in Gmail ↗</strong> or <strong>Default Mail App</strong> below.`
-          );
         }
+        setStatus(
+          "notice",
+          `${escapeHtml(
+            friendly
+          )} Your exact draft is preserved — click <strong>Open in Gmail ↗</strong> or <strong>Default Mail App</strong> below anytime.`
+        );
       } finally {
         setLoading(false);
       }
@@ -856,6 +885,5 @@
   updateFilterCounts();
   renderProjects("all");
   syncDraftLinks();
-  bindCloudAccount();
-  setTimeout(bindCloudAccount, 600);
+  startCloudBinding();
 })();
